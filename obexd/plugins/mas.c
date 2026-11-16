@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <sys/time.h>
+#include <time.h>
 
 #include "gobex/gobex.h"
 #include "gobex/gobex-apparam.h"
@@ -33,6 +34,15 @@
 #include "obexd/src/map_ap.h"
 #include "filesystem.h"
 #include "messages.h"
+
+#ifdef MAP_SAILFISH
+#include "bluetooth/bluetooth.h"
+#include "map-mns.h"
+#include "map-sms.h"
+
+#define SMS_PEER_FILE SYSCONFDIR "/obexd/map-sms-peer"
+#define MAX_SMS_UPLOAD (16 * 1024)
+#endif
 
 #define READ_STATUS_REQ 0
 #define DELETE_STATUS_REQ 1
@@ -59,7 +69,12 @@ struct mas_session {
 	GObexApparam *inparams;
 	GObexApparam *outparams;
 	gboolean ap_sent;
+#ifdef MAP_SAILFISH
+	struct obex_session *os;
+	struct map_mns *mns;
+#else
 	uint8_t notification_status;
+#endif
 };
 
 static const uint8_t MAS_TARGET[TARGET_SIZE] = {
@@ -112,13 +127,51 @@ static void mas_clean(struct mas_session *mas)
 	g_free(mas);
 }
 
+#ifdef MAP_SAILFISH
+static char *configured_peer(void)
+{
+	char *peer;
+
+	if (!g_file_get_contents(SMS_PEER_FILE, &peer, NULL, NULL))
+		return NULL;
+
+	g_strstrip(peer);
+	if (bachk(peer) < 0 || g_str_equal(peer, "00:00:00:00:00:00")) {
+		g_free(peer);
+		return NULL;
+	}
+
+	return peer;
+}
+#endif
+
 static void *mas_connect(struct obex_session *os, int *err)
 {
 	struct mas_session *mas;
 
 	DBG("");
 
+#ifdef MAP_SAILFISH
+	{
+		char *peer = configured_peer();
+		char *remote = NULL;
+		gboolean allowed = peer && !obex_getpeername(os, &remote) &&
+					!g_ascii_strcasecmp(peer, remote);
+
+		g_free(remote);
+		g_free(peer);
+
+		if (!allowed) {
+			*err = -EACCES;
+			return NULL;
+		}
+	}
+#endif
+
 	mas = g_new0(struct mas_session, 1);
+#ifdef MAP_SAILFISH
+	mas->os = os;
+#endif
 
 	*err = messages_connect(&mas->backend_data);
 	if (*err < 0)
@@ -142,7 +195,9 @@ static void mas_disconnect(struct obex_session *os, void *user_data)
 
 	manager_unregister_session(os);
 	messages_disconnect(mas->backend_data);
-
+#ifdef MAP_SAILFISH
+	map_mns_free(mas->mns);
+#endif
 	mas_clean(mas);
 }
 
@@ -599,13 +654,123 @@ done:
 		return mas;
 }
 
+#ifdef MAP_SAILFISH
+static gboolean is_outbox(void *backend, const char *name)
+{
+	const char *folder = messages_get_folder(backend);
+
+	if (!name || !*name)
+		return g_strcmp0(folder, "telecom/msg/outbox") == 0;
+
+	if (*name == '/')
+		name++;
+
+	return !g_ascii_strcasecmp(name, "telecom/msg/outbox") ||
+		(!g_ascii_strcasecmp(name, "outbox") &&
+				g_strcmp0(folder, "telecom/msg") == 0);
+}
+
+static void sms_pushed(void *session, int err, const char *handle, void *data)
+{
+	struct mas_session *mas = data;
+
+	mas->finished = TRUE;
+	obex_put_complete(mas->os, err, handle);
+}
+
+static int sms_finish_put(void *data)
+{
+	struct mas_session *mas = data;
+	char *recipient, *body;
+	int err;
+
+	if (memchr(mas->buffer->str, '\0', mas->buffer->len))
+		return -EBADR;
+
+	err = map_sms_decode(mas->buffer->str, &recipient, &body);
+	if (err < 0)
+		return err;
+
+	err = messages_push_sms(mas->backend_data, recipient, body,
+							sms_pushed, mas);
+	g_free(body);
+
+	return err;
+}
+
+static ssize_t sms_write(void *data, const void *buf, size_t count)
+{
+	struct mas_session *mas = data;
+
+	if (count > MAX_SMS_UPLOAD - mas->buffer->len)
+		return -EFBIG;
+
+	g_string_append_len(mas->buffer, buf, count);
+
+	return count;
+}
+
+static void *sms_push_open(struct mas_session *mas, const char *name,
+						size_t *size, int *err)
+{
+	uint8_t charset = 1;
+	uint8_t transparent = 0;
+
+	if (!is_outbox(mas->backend_data, name)) {
+		*err = -ENOENT;
+		return NULL;
+	}
+
+	if (mas->inparams) {
+		g_obex_apparam_get_uint8(mas->inparams, MAP_AP_CHARSET, &charset);
+		g_obex_apparam_get_uint8(mas->inparams, MAP_AP_TRANSPARENT,
+								&transparent);
+	}
+
+	if (charset != 1 || transparent) {
+		*err = -ENOSYS;
+		return NULL;
+	}
+
+	if (size && *size > MAX_SMS_UPLOAD) {
+		*err = -EFBIG;
+		return NULL;
+	}
+
+	mas->buffer = g_string_new(NULL);
+	*err = 0;
+
+	return mas;
+}
+#endif
+
 static void *message_open(const char *name, int oflag, mode_t mode,
 				void *driver_data, size_t *size, int *err)
 {
 	struct mas_session *mas = driver_data;
+	unsigned long flags = 0;
 
 	DBG("");
 
+#ifdef MAP_SAILFISH
+	if (oflag != O_RDONLY)
+		return sms_push_open(mas, name, size, err);
+
+	{
+		uint8_t charset = 1;
+
+		if (mas->inparams)
+			g_obex_apparam_get_uint8(mas->inparams, MAP_AP_CHARSET,
+								&charset);
+
+		if (charset != 1) {
+			*err = -ENOSYS;
+			return NULL;
+		}
+	}
+
+	flags = MESSAGES_UTF8;
+#else
 	if (oflag != O_RDONLY) {
 		DBG("Message pushing unsupported");
 		*err = -ENOSYS;
@@ -613,9 +778,10 @@ static void *message_open(const char *name, int oflag, mode_t mode,
 		return NULL;
 	}
 
+#endif
 	mas->buffer = g_string_new("");
 
-	*err = messages_get_message(mas->backend_data, name, 0,
+	*err = messages_get_message(mas->backend_data, name, flags,
 			get_message_cb, mas);
 
 	if (*err < 0)
@@ -755,6 +921,53 @@ static int any_close(void *obj)
 	return 0;
 }
 
+#ifdef MAP_SAILFISH
+static void notify_message(void *session, const struct messages_event *event,
+							void *user_data)
+{
+	struct mas_session *mas = user_data;
+
+	map_mns_send(mas->mns, event);
+}
+
+static int enable_notifications(struct mas_session *mas, uint8_t status)
+{
+	char *local = NULL, *peer = NULL;
+	int err;
+
+	if (status > 1)
+		return -EBADR;
+
+	if (!status) {
+		err = messages_set_notification_registration(mas->backend_data,
+								NULL, NULL);
+		g_clear_pointer(&mas->mns, map_mns_free);
+
+		return err;
+	}
+
+	if (mas->mns)
+		return 0;
+
+	if (!obex_getsockname(mas->os, &local) &&
+					!obex_getpeername(mas->os, &peer))
+		mas->mns = map_mns_new(local, peer);
+
+	g_free(local);
+	g_free(peer);
+
+	if (!mas->mns)
+		return -EFAULT;
+
+	err = messages_set_notification_registration(mas->backend_data,
+							notify_message, mas);
+	if (err < 0)
+		g_clear_pointer(&mas->mns, map_mns_free);
+
+	return err;
+}
+#endif
+
 static void *notification_registration_open(const char *name, int oflag,
 						mode_t mode, void *driver_data,
 						size_t *size, int *err)
@@ -764,18 +977,25 @@ static void *notification_registration_open(const char *name, int oflag,
 
 	DBG("");
 
-	if (O_RDONLY) {
+	if (oflag == O_RDONLY) {
 		*err = -EBADR;
 		return NULL;
 	}
 
-	if (!g_obex_apparam_get_uint8(mas->inparams, MAP_AP_NOTIFICATIONSTATUS,
-								&status)) {
+	if (!mas->inparams ||
+			!g_obex_apparam_get_uint8(mas->inparams,
+					MAP_AP_NOTIFICATIONSTATUS, &status)) {
 		*err = -EBADR;
 		return NULL;
 	}
 
+#ifdef MAP_SAILFISH
+	*err = enable_notifications(mas, status);
+	if (*err < 0)
+		return NULL;
+#else
 	mas->notification_status = status;
+#endif
 	mas->finished = TRUE;
 	*err = 0;
 
@@ -841,7 +1061,12 @@ static const struct obex_mime_type_driver mime_message = {
 	.open = message_open,
 	.close = any_close,
 	.read = any_read,
+#ifdef MAP_SAILFISH
+	.write = sms_write,
+	.finish_put = sms_finish_put,
+#else
 	.write = any_write,
+#endif
 };
 
 static const struct obex_mime_type_driver mime_folder_listing = {
@@ -933,6 +1158,15 @@ static int mas_init(void)
 {
 	int err;
 	int i;
+
+#ifdef MAP_SAILFISH
+	char *peer = configured_peer();
+
+	if (!peer)
+		return -EACCES;
+
+	g_free(peer);
+#endif
 
 	err = messages_init();
 	if (err < 0)
