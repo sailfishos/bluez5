@@ -479,6 +479,14 @@ static void psm_watch_notify(const char *uuid, struct btd_adapter *adapter,
 		</attribute>						\
 	</record>"
 
+#ifdef MAP_SAILFISH
+#define MAS_MESSAGE_TYPES "0x02"
+#define MAS_SUPPORTED_FEATURES "0x0000000F"
+#else
+#define MAS_MESSAGE_TYPES "0x0F"
+#define MAS_SUPPORTED_FEATURES "0x0000007f"
+#endif
+
 #define MAS_RECORD							\
 	"<?xml version=\"1.0\" encoding=\"UTF-8\" ?>			\
 	<record>							\
@@ -521,10 +529,10 @@ static void psm_watch_notify(const char *uuid, struct btd_adapter *adapter,
 			<uint8 value=\"0x00\"/>				\
 		</attribute>						\
 		<attribute id=\"0x0316\">				\
-			<uint8 value=\"0x0F\"/>				\
+			<uint8 value=\"" MAS_MESSAGE_TYPES "\"/>				\
 		</attribute>						\
 		<attribute id=\"0x0317\">				\
-			<uint32 value=\"0x0000007f\"/>			\
+			<uint32 value=\"" MAS_SUPPORTED_FEATURES "\"/>			\
 		</attribute>						\
 		<attribute id=\"0x0200\">				\
 			<uint16 value=\"%u\" name=\"psm\"/>		\

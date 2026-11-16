@@ -289,6 +289,16 @@ int messages_set_read(void *session, const char *handle, uint8_t value,
 int messages_set_delete(void *session, const char *handle, uint8_t value,
 				messages_status_cb callback, void *user_data);
 
+#ifdef MAP_SAILFISH
+const char *messages_get_folder(void *session);
+typedef void (*messages_push_cb)(void *session, int err, const char *handle,
+							void *user_data);
+int messages_push_sms(void *session, const char *recipient, const char *body,
+				messages_push_cb callback, void *user_data);
+char *map_sms_encode(const char *number, const char *body, gboolean read,
+				gboolean incoming, const char *folder);
+#endif
+
 /* Aborts currently pending request.
  *
  * session: Backend session.
