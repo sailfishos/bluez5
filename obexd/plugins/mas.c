@@ -36,11 +36,9 @@
 #include "messages.h"
 
 #ifdef MAP_SAILFISH
-#include "bluetooth/bluetooth.h"
 #include "map-mns.h"
 #include "map-sms.h"
 
-#define SMS_PEER_FILE SYSCONFDIR "/obexd/map-sms-peer"
 #define MAX_SMS_UPLOAD (16 * 1024)
 #endif
 
@@ -127,68 +125,11 @@ static void mas_clean(struct mas_session *mas)
 	g_free(mas);
 }
 
-#ifdef MAP_SAILFISH
-/* A NULL peer checks whether the file enables the service. */
-static gboolean configured_peer_allowed(const char *peer)
-{
-	char *contents;
-	char **lines, **line;
-	gsize length;
-	gboolean allowed = FALSE;
-
-	if (!g_file_get_contents(SMS_PEER_FILE, &contents, &length, NULL))
-		return FALSE;
-
-	if (memchr(contents, '\0', length)) {
-		g_free(contents);
-		return FALSE;
-	}
-
-	lines = g_strsplit(contents, "\n", -1);
-	g_free(contents);
-
-	for (line = lines; *line; line++) {
-		char *address = g_strstrip(*line);
-
-		if (!*address)
-			continue;
-
-		if (bachk(address) < 0 ||
-				g_str_equal(address, "00:00:00:00:00:00")) {
-			allowed = FALSE;
-			break;
-		}
-
-		if (!peer || !g_ascii_strcasecmp(address, peer))
-			allowed = TRUE;
-	}
-
-	g_strfreev(lines);
-
-	return allowed;
-}
-#endif
-
 static void *mas_connect(struct obex_session *os, int *err)
 {
 	struct mas_session *mas;
 
 	DBG("");
-
-#ifdef MAP_SAILFISH
-	{
-		char *remote = NULL;
-		gboolean allowed = !obex_getpeername(os, &remote) && remote &&
-					configured_peer_allowed(remote);
-
-		g_free(remote);
-
-		if (!allowed) {
-			*err = -EACCES;
-			return NULL;
-		}
-	}
-#endif
 
 	mas = g_new0(struct mas_session, 1);
 #ifdef MAP_SAILFISH
@@ -1180,11 +1121,6 @@ static int mas_init(void)
 {
 	int err;
 	int i;
-
-#ifdef MAP_SAILFISH
-	if (!configured_peer_allowed(NULL))
-		return -EACCES;
-#endif
 
 	err = messages_init();
 	if (err < 0)
