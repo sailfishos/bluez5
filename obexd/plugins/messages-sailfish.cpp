@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <glib.h>
 
@@ -120,12 +121,19 @@ static QByteArray handle_for(const Event &event)
 
 static Event find_sms(const char *handle)
 {
-	bool ok;
 	const QByteArray value(handle);
-	const auto id = value.toULongLong(&ok, 16);
+	bool ok;
 	Event event;
 
-	if (!ok || value.size() != 16 || id > INT_MAX ||
+	/* Some clients omit the leading zeroes from the listed handle. */
+	if (value.isEmpty() || value.size() > 16 ||
+		std::strspn(value.constData(), "0123456789abcdefABCDEF") !=
+							size_t(value.size()))
+		return Event();
+
+	const auto id = value.toULongLong(&ok, 16);
+
+	if (!ok || id > INT_MAX ||
 				!CommHistory::DatabaseIO::instance()->getEvent(id, event) ||
 				event.type() != Event::SMSEvent)
 		return Event();
