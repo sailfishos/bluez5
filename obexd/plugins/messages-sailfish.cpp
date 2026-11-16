@@ -12,7 +12,6 @@
 #include <glib.h>
 
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QDBusConnection>
 #include <QDBusMetaType>
 #include <QDBusPendingCallWatcher>
@@ -342,10 +341,10 @@ int messages_get_messages_listing(void *data, const char *name, uint16_t max,
 					(filter->period_end && time > filter->period_end))
 				continue;
 
-			if ((filter->originator && !g_pattern_match_simple(filter->originator,
-							incoming ? number.constData() : "")) ||
-					(filter->recipient && !g_pattern_match_simple(filter->recipient,
-						        incoming ? "" : number.constData())))
+			if ((filter->originator && !strstr(incoming ? number.constData() : "",
+								filter->originator)) ||
+					(filter->recipient && !strstr(incoming ? "" : number.constData(),
+								filter->recipient)))
 				continue;
 
 			matches.append(event);
@@ -424,6 +423,38 @@ static void watch_call(sms_session *session, const QDBusMessage &call,
 	});
 }
 
+static void wait_for_sent_sms(sms_session *session, const QString &token,
+				messages_push_cb callback, void *user_data)
+{
+	using Callback = std::function<gboolean()>;
+	const gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+	auto *check = new Callback([=]() -> gboolean {
+		Event event;
+		const bool found = !token.isEmpty() &&
+			CommHistory::DatabaseIO::instance()->getEventByMessageToken(token, event);
+
+		if (found && event.isValid() && event.type() == Event::SMSEvent &&
+							event.direction() == Event::Outbound) {
+			const QByteArray handle = handle_for(event);
+
+			session->request = 0;
+			callback(session, 0, handle.constData(), user_data);
+			return G_SOURCE_REMOVE;
+		}
+
+		if (!token.isEmpty() && g_get_monotonic_time() < deadline)
+			return G_SOURCE_CONTINUE;
+
+		session->request = 0;
+		callback(session, -EFAULT, nullptr, user_data);
+		return G_SOURCE_REMOVE;
+	});
+
+	session->request = g_timeout_add_full(G_PRIORITY_DEFAULT, 100,
+		[](gpointer data) { return (*static_cast<Callback *>(data))(); },
+		check, [](gpointer data) { delete static_cast<Callback *>(data); });
+}
+
 int messages_push_sms(void *data, const char *recipient, const char *body,
 			messages_push_cb callback, void *user_data)
 {
@@ -475,14 +506,10 @@ int messages_push_sms(void *data, const char *recipient, const char *body,
 			}
 
 			/*
-			 * Telepathy returns before emitting MessageSent.
-			 * Use the submission token for the push response.
+			 * Telepathy may return before history stores MessageSent.
+			 * Return the same handle used by listings and retrieval.
 			 */
-			QByteArray handle = QCryptographicHash::hash(
-				reply.value().toUtf8(), QCryptographicHash::Sha256)
-				.toHex().left(15).toUpper().prepend('F');
-
-			callback(data, 0, handle.constData(), user_data);
+			wait_for_sent_sms(session, reply.value(), callback, user_data);
 		});
 	});
 
