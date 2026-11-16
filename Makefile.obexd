@@ -133,7 +133,6 @@ obexd_src_obexd_CPPFLAGS = $(AM_CPPFLAGS) $(GLIB_CFLAGS) $(DBUS_CFLAGS) \
 				-I$(builddir)/obexd/src
 
 if MAP_SAILFISH
-obexd_src_obexd_CPPFLAGS += -DSYSCONFDIR=\"$(sysconfdir)\"
 obexd_src_obexd_CXXFLAGS = $(MAP_SAILFISH_CFLAGS) -fPIC
 obexd_src_obexd_LDADD += $(MAP_SAILFISH_LIBS)
 endif
