@@ -128,20 +128,44 @@ static void mas_clean(struct mas_session *mas)
 }
 
 #ifdef MAP_SAILFISH
-static char *configured_peer(void)
+/* A NULL peer checks whether the file enables the service. */
+static gboolean configured_peer_allowed(const char *peer)
 {
-	char *peer;
+	char *contents;
+	char **lines, **line;
+	gsize length;
+	gboolean allowed = FALSE;
 
-	if (!g_file_get_contents(SMS_PEER_FILE, &peer, NULL, NULL))
-		return NULL;
+	if (!g_file_get_contents(SMS_PEER_FILE, &contents, &length, NULL))
+		return FALSE;
 
-	g_strstrip(peer);
-	if (bachk(peer) < 0 || g_str_equal(peer, "00:00:00:00:00:00")) {
-		g_free(peer);
-		return NULL;
+	if (memchr(contents, '\0', length)) {
+		g_free(contents);
+		return FALSE;
 	}
 
-	return peer;
+	lines = g_strsplit(contents, "\n", -1);
+	g_free(contents);
+
+	for (line = lines; *line; line++) {
+		char *address = g_strstrip(*line);
+
+		if (!*address)
+			continue;
+
+		if (bachk(address) < 0 ||
+				g_str_equal(address, "00:00:00:00:00:00")) {
+			allowed = FALSE;
+			break;
+		}
+
+		if (!peer || !g_ascii_strcasecmp(address, peer))
+			allowed = TRUE;
+	}
+
+	g_strfreev(lines);
+
+	return allowed;
 }
 #endif
 
@@ -153,13 +177,11 @@ static void *mas_connect(struct obex_session *os, int *err)
 
 #ifdef MAP_SAILFISH
 	{
-		char *peer = configured_peer();
 		char *remote = NULL;
-		gboolean allowed = peer && !obex_getpeername(os, &remote) &&
-					!g_ascii_strcasecmp(peer, remote);
+		gboolean allowed = !obex_getpeername(os, &remote) && remote &&
+					configured_peer_allowed(remote);
 
 		g_free(remote);
-		g_free(peer);
 
 		if (!allowed) {
 			*err = -EACCES;
@@ -1160,12 +1182,8 @@ static int mas_init(void)
 	int i;
 
 #ifdef MAP_SAILFISH
-	char *peer = configured_peer();
-
-	if (!peer)
+	if (!configured_peer_allowed(NULL))
 		return -EACCES;
-
-	g_free(peer);
 #endif
 
 	err = messages_init();
