@@ -2319,7 +2319,7 @@ static struct default_settings {
 		.psm		= BTD_PROFILE_PSM_AUTO,
 		.mode		= BT_IO_MODE_ERTM,
 		.sec_level	= BT_IO_SEC_LOW,
-		.authorize	= false,
+		.authorize	= true,
 		.version	= 0x0100,
 		.imtu		= BT_RX_MTU,
 	},
