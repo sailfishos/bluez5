@@ -131,6 +131,7 @@ static char *option_exclude = NULL;
 static gboolean option_autoaccept = FALSE;
 static gboolean option_symlinks = FALSE;
 static gboolean option_system_bus = FALSE;
+static gboolean option_no_logind = FALSE;
 
 static gboolean parse_debug(const char *key, const char *value,
 				gpointer user_data, GError **error)
@@ -174,6 +175,9 @@ static const GOptionEntry options[] = {
 	{ "exclude", 'e', 0, G_OPTION_ARG_STRING, &option_exclude,
 				"Specify plugins to expclude for specific "
 				"transports", "TRANSPORT:NAME,..." },
+	{ "no-logind", 0, 0, G_OPTION_ARG_NONE, &option_no_logind,
+				"Keep profiles registered when the user "
+				"session is inactive" },
 	{ NULL },
 };
 
@@ -317,7 +321,7 @@ int main(int argc, char *argv[])
 
 	__obex_log_init(option_debug, option_detach);
 
-	if (option_system_bus)
+	if (option_system_bus || option_no_logind)
 		logind_set(FALSE);
 
 	DBG("Entering main loop");
