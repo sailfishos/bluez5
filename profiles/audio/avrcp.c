@@ -186,6 +186,7 @@ struct avrcp_server {
 	uint32_t ct_record_id;
 	GSList *players;
 	GSList *sessions;
+	uint64_t playing_serial;
 };
 
 struct pending_pdu {
@@ -212,7 +213,8 @@ struct avrcp_player {
 	bool addressed;
 	uint8_t *features;
 	char *path;
-	guint changed_id;
+	uint64_t playing_serial;
+	bool playing;
 
 	struct pending_list_items *p;
 	char *change_path;
@@ -231,6 +233,7 @@ struct avrcp_data {
 	GSList *players;
 	uint16_t registered_events;
 	uint8_t transaction_events[AVRCP_EVENT_LAST + 1];
+	guint changed_id;
 };
 
 struct avrcp {
@@ -725,10 +728,11 @@ static uint16_t player_settings_changed(struct avrcp_player *player,
 						struct avrcp_header *pdu)
 {
 	GList *settings = player_list_settings(player);
+	GList *l;
 	int size = 2;
 
-	for (; settings; settings = settings->next) {
-		const char *key = settings->data;
+	for (l = settings; l; l = l->next) {
+		const char *key = l->data;
 		int attr;
 		int val;
 
@@ -750,16 +754,22 @@ static uint16_t player_settings_changed(struct avrcp_player *player,
 	return size;
 }
 
-void avrcp_player_event(struct avrcp_player *player, uint8_t id,
-							const void *data)
+static void target_set_player(struct avrcp *session,
+				struct avrcp_player *player, bool defer);
+static uint8_t player_get_status(struct avrcp_player *player);
+
+static void target_send_event(struct avrcp *session, uint8_t id,
+						const void *data, bool reject)
 {
-	uint8_t buf[AVRCP_HEADER_LENGTH + 9];
+	struct avrcp_data *target = session->target;
+	struct avrcp_player *player = target->player;
+	uint8_t buf[AVRCP_HEADER_LENGTH + 10];
 	struct avrcp_header *pdu = (void *) buf;
 	uint8_t code;
 	uint16_t size;
-	GSList *l;
+	int err;
 
-	if (player->sessions == NULL)
+	if (!(target->registered_events & (1 << id)))
 		return;
 
 	memset(buf, 0, sizeof(buf));
@@ -768,9 +778,7 @@ void avrcp_player_event(struct avrcp_player *player, uint8_t id,
 
 	pdu->pdu_id = AVRCP_REGISTER_NOTIFICATION;
 
-	DBG("id=%u", id);
-
-	if (id != AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED && player->changed_id) {
+	if (reject) {
 		code = AVC_CTYPE_REJECTED;
 		size = 1;
 		pdu->params[0] = AVRCP_STATUS_ADDRESSED_PLAYER_CHANGED;
@@ -783,8 +791,8 @@ void avrcp_player_event(struct avrcp_player *player, uint8_t id,
 	switch (id) {
 	case AVRCP_EVENT_STATUS_CHANGED:
 		size = 2;
-		pdu->params[1] = play_status_to_val(data);
-
+		pdu->params[1] = data ? play_status_to_val(data) :
+						player_get_status(player);
 		break;
 	case AVRCP_EVENT_TRACK_CHANGED:
 		size = 9;
@@ -800,8 +808,8 @@ void avrcp_player_event(struct avrcp_player *player, uint8_t id,
 		break;
 	case AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED:
 		size = 5;
-		memcpy(&pdu->params[1], &player->id, sizeof(uint16_t));
-		memcpy(&pdu->params[3], &player->uid_counter, sizeof(uint16_t));
+		bt_put_be16(player ? player->id : 0, &pdu->params[1]);
+		bt_put_be16(player ? player->uid_counter : 0, &pdu->params[3]);
 		break;
 	case AVRCP_EVENT_AVAILABLE_PLAYERS_CHANGED:
 		size = 1;
@@ -813,28 +821,51 @@ void avrcp_player_event(struct avrcp_player *player, uint8_t id,
 
 done:
 	pdu->params_len = cpu_to_be16(size);
+	err = avctp_send_vendordep(session->conn,
+				target->transaction_events[id], code,
+				AVC_SUBUNIT_PANEL, buf,
+				size + AVRCP_HEADER_LENGTH);
+	if (err >= 0)
+		target->registered_events &= ~(1 << id);
+}
 
-	for (l = player->sessions; l; l = l->next) {
+static bool player_update_playing(struct avrcp_player *player)
+{
+	bool was_playing = player->playing;
+
+	player->playing = player_get_status(player) ==
+						AVRCP_PLAY_STATUS_PLAYING;
+	if (!player->playing || was_playing)
+		return false;
+
+	player->playing_serial = ++player->server->playing_serial;
+	return true;
+}
+
+void avrcp_player_event(struct avrcp_player *player, uint8_t id,
+							const void *data)
+{
+	bool started = false;
+	GSList *l;
+
+	DBG("id=%u", id);
+
+	if (id == AVRCP_EVENT_STATUS_CHANGED && data)
+		started = player_update_playing(player);
+
+	for (l = player->server->sessions; l; l = l->next) {
 		struct avrcp *session = l->data;
 		struct avrcp_data *target = session->target;
-		int err;
 
-		if (!target || !(target->registered_events & (1 << id)))
+		if (!target)
 			continue;
 
-		err = avctp_send_vendordep(session->conn,
-					target->transaction_events[id],
-					code, AVC_SUBUNIT_PANEL,
-					buf, size + AVRCP_HEADER_LENGTH);
-
-		if (err < 0)
-			continue;
-
-		/* Unregister event as per AVRCP 1.3 spec, section 5.4.2 */
-		target->registered_events ^= 1 << id;
+		if (started && target->player != player)
+			target_set_player(session, player, false);
+		else if (id == AVRCP_EVENT_AVAILABLE_PLAYERS_CHANGED ||
+			(target->player == player && !target->changed_id))
+			target_send_event(session, id, data, false);
 	}
-
-	return;
 }
 
 static const char *metadata_to_str(uint32_t id)
@@ -1817,8 +1848,10 @@ static struct avrcp_player *find_tg_player(struct avrcp *session, uint16_t id)
 
 static gboolean notify_addressed_player_changed(gpointer user_data)
 {
-	struct avrcp_player *player = user_data;
-	uint8_t events[6] = { AVRCP_EVENT_STATUS_CHANGED,
+	struct avrcp *session = user_data;
+	struct avrcp_data *target = session->target;
+	uint64_t uid = player_get_uid(target->player);
+	static const uint8_t events[] = { AVRCP_EVENT_STATUS_CHANGED,
 					AVRCP_EVENT_TRACK_CHANGED,
 					AVRCP_EVENT_TRACK_REACHED_START,
 					AVRCP_EVENT_TRACK_REACHED_END,
@@ -1827,25 +1860,68 @@ static gboolean notify_addressed_player_changed(gpointer user_data)
 				};
 	uint8_t i;
 
-	/*
-	 * Set changed_id to an non-zero value to indicate addreddsed player
-	 * changed.
-	 */
-	player->changed_id = 1;
-
-	avrcp_player_event(player, AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED, NULL);
+	target->changed_id = 0;
 
 	/*
-	 * TG shall complete all player specific
-	 * notifications with AV/C C-Type REJECTED
-	 * with error code as Addressed Player Changed.
+	 * Some controllers renew subscriptions only after a Changed reply.
+	 * Send the new values before announcing the player change.
 	 */
-	for (i = 0; i < sizeof(events); i++)
-		avrcp_player_event(player, events[i], NULL);
+	target_send_event(session, AVRCP_EVENT_TRACK_CHANGED, &uid, false);
+	target_send_event(session, AVRCP_EVENT_STATUS_CHANGED, NULL, false);
+	target_send_event(session, AVRCP_EVENT_SETTINGS_CHANGED, NULL, false);
 
-	player->changed_id = 0;
+	if (!(target->registered_events &
+				(1 << AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED)))
+		return FALSE;
+
+	target_send_event(session, AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED,
+								NULL, false);
+
+	/* AVRCP 6.9.2.2: reject remaining player-specific notifications. */
+	for (i = 0; i < G_N_ELEMENTS(events); i++)
+		target_send_event(session, events[i], NULL, true);
 
 	return FALSE;
+}
+
+static void target_set_player(struct avrcp *session,
+					struct avrcp_player *player, bool defer)
+{
+	struct avrcp_data *target = session->target;
+
+	if (target->player == player)
+		return;
+
+	session_abort_pending_pdu(session);
+
+	if (target->changed_id)
+		g_source_remove(target->changed_id);
+
+	target->player = player;
+
+	/* The command response must precede its notifications. */
+	if (defer)
+		target->changed_id = g_idle_add(notify_addressed_player_changed,
+								session);
+	else
+		notify_addressed_player_changed(session);
+}
+
+static struct avrcp_player *target_select_player(struct avrcp_server *server)
+{
+	struct avrcp_player *selected = NULL;
+	GSList *l;
+
+	for (l = server->players; l; l = l->next) {
+		struct avrcp_player *player = l->data;
+
+		if (!selected || (player->playing && !selected->playing) ||
+			(player->playing == selected->playing &&
+			player->playing_serial > selected->playing_serial))
+			selected = player;
+	}
+
+	return selected;
 }
 
 static uint8_t avrcp_handle_set_addressed_player(struct avrcp *session,
@@ -1857,7 +1933,7 @@ static uint8_t avrcp_handle_set_addressed_player(struct avrcp *session,
 	uint16_t player_id = 0;
 	uint8_t status;
 
-	if (len < 1) {
+	if (len != 2) {
 		status = AVRCP_STATUS_INVALID_PARAM;
 		goto err;
 	}
@@ -1867,20 +1943,14 @@ static uint8_t avrcp_handle_set_addressed_player(struct avrcp *session,
 	pdu->packet_type = AVRCP_PACKET_TYPE_SINGLE;
 
 	if (player) {
-		player->addressed = true;
+		target_set_player(session, player, true);
 		status = AVRCP_STATUS_SUCCESS;
-		pdu->params_len = cpu_to_be16(len);
+		pdu->params_len = cpu_to_be16(sizeof(status));
 		pdu->params[0] = status;
 	} else {
 		status = AVRCP_STATUS_INVALID_PLAYER_ID;
 		goto err;
 	}
-
-	/* Don't emit player changed immediately since PTS expect the
-	 * response of SetAddressedPlayer before the event.
-	 */
-	player->changed_id = g_idle_add(notify_addressed_player_changed,
-								player);
 
 	return AVC_CTYPE_ACCEPTED;
 
@@ -3722,9 +3792,6 @@ static void player_destroy(gpointer data)
 	if (player->destroy)
 		player->destroy(player->user_data);
 
-	if (player->changed_id > 0)
-		g_source_remove(player->changed_id);
-
 	g_slist_free(player->sessions);
 	g_free(player->path);
 	g_free(player->change_path);
@@ -4330,11 +4397,10 @@ static void target_init(struct avrcp *session)
 
 	btd_service_connecting_complete(service, 0);
 
-	player = g_slist_nth_data(server->players, 0);
+	player = target_select_player(server);
 	if (player != NULL) {
 		int8_t init_volume;
 		target->player = player;
-		player->sessions = g_slist_prepend(player->sessions, session);
 
 		init_volume = btd_device_get_volume(session->dev);
 		media_transport_set_a2dp_volume(session->dev, init_volume);
@@ -4454,12 +4520,11 @@ static void controller_destroy(struct avrcp *session)
 static void target_destroy(struct avrcp *session)
 {
 	struct avrcp_data *target = session->target;
-	struct avrcp_player *player = target->player;
 
 	DBG("%p", target);
 
-	if (player != NULL)
-		player->sessions = g_slist_remove(player->sessions, session);
+	if (target->changed_id)
+		g_source_remove(target->changed_id);
 
 	g_free(target);
 }
@@ -4636,19 +4701,14 @@ struct avrcp_player *avrcp_register_player(struct btd_adapter *adapter,
 
 	server->players = g_slist_append(server->players, player);
 
-	/* Assign player to session without current player */
+	player_update_playing(player);
+
 	for (l = server->sessions; l; l = l->next) {
 		struct avrcp *session = l->data;
-		struct avrcp_data *target = session->target;
 
-		if (target == NULL)
-			continue;
-
-		if (target->player == NULL) {
-			target->player = player;
-			player->sessions = g_slist_append(player->sessions,
-								session);
-		}
+		if (session->target && (player->playing ||
+					!session->target->player))
+			target_set_player(session, player, false);
 	}
 
 	avrcp_player_event(player,
@@ -4660,28 +4720,17 @@ struct avrcp_player *avrcp_register_player(struct btd_adapter *adapter,
 void avrcp_unregister_player(struct avrcp_player *player)
 {
 	struct avrcp_server *server = player->server;
+	struct avrcp_player *next;
 	GSList *l;
 
 	server->players = g_slist_remove(server->players, player);
+	next = target_select_player(server);
 
-	/* Remove player from sessions using it */
-	for (l = player->sessions; l; l = l->next) {
+	for (l = server->sessions; l; l = l->next) {
 		struct avrcp *session = l->data;
-		struct avrcp_data *target = session->target;
 
-		if (target == NULL)
-			continue;
-
-		if (target->player != player)
-			continue;
-
-		target->player = g_slist_nth_data(server->players, 0);
-		if (target->player) {
-			target->player->sessions = g_slist_append(
-						target->player->sessions,
-						session);
-			notify_addressed_player_changed(player);
-		}
+		if (target_get_player(session) == player)
+			target_set_player(session, next, false);
 	}
 
 	avrcp_player_event(player,
