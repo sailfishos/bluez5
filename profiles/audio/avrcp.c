@@ -1850,6 +1850,7 @@ static gboolean notify_addressed_player_changed(gpointer user_data)
 {
 	struct avrcp *session = user_data;
 	struct avrcp_data *target = session->target;
+	uint64_t uid = player_get_uid(target->player);
 	static const uint8_t events[] = { AVRCP_EVENT_STATUS_CHANGED,
 					AVRCP_EVENT_TRACK_CHANGED,
 					AVRCP_EVENT_TRACK_REACHED_START,
@@ -1861,18 +1862,17 @@ static gboolean notify_addressed_player_changed(gpointer user_data)
 
 	target->changed_id = 0;
 
-	if (!(target->registered_events &
-				(1 << AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED))) {
-		uint64_t uid = player_get_uid(target->player);
+	/*
+	 * Some controllers renew subscriptions only after a Changed reply.
+	 * Send the new values before announcing the player change.
+	 */
+	target_send_event(session, AVRCP_EVENT_TRACK_CHANGED, &uid, false);
+	target_send_event(session, AVRCP_EVENT_STATUS_CHANGED, NULL, false);
+	target_send_event(session, AVRCP_EVENT_SETTINGS_CHANGED, NULL, false);
 
-		target_send_event(session, AVRCP_EVENT_TRACK_CHANGED,
-								&uid, false);
-		target_send_event(session, AVRCP_EVENT_STATUS_CHANGED,
-								NULL, false);
-		target_send_event(session, AVRCP_EVENT_SETTINGS_CHANGED,
-								NULL, false);
+	if (!(target->registered_events &
+				(1 << AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED)))
 		return FALSE;
-	}
 
 	target_send_event(session, AVRCP_EVENT_ADDRESSED_PLAYER_CHANGED,
 								NULL, false);
