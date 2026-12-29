@@ -46,6 +46,10 @@
 #define CONTACTS_METHOD_FETCH_ONE "FetchById"
 #define CONTACTS_METHOD_FETCH_MANY "Fetch"
 
+#define FAVORITES_METHOD_FETCH_COUNT "CountFavorites"
+#define FAVORITES_METHOD_FETCH_ONE "FetchFavoriteById"
+#define FAVORITES_METHOD_FETCH_MANY "FetchFavorites"
+
 #define CALLHIST_PATH "/callhistory"
 #define CALLHIST_INTERFACE "com.jolla.CallHistory"
 #define CALLHIST_METHOD_FETCH_COUNT "Count"
@@ -165,6 +169,24 @@ static void append_filter(DBusMessage *msg, uint8_t format, uint64_t filter)
 	DBG("Appending filters done.");
 }
 
+static gboolean is_favorites(const char *name)
+{
+	return !g_strcmp0(name, PB_CALLS_FAVORITE) ||
+				!g_strcmp0(name, PB_CALLS_FAVORITE_FOLDER);
+}
+
+static gboolean is_contact_folder(const char *name)
+{
+	return !g_strcmp0(name, PB_CONTACTS_FOLDER) ||
+				!g_strcmp0(name, PB_CALLS_FAVORITE_FOLDER);
+}
+
+static gboolean is_contact_book(const char *name)
+{
+	return !g_strcmp0(name, PB_CONTACTS) ||
+					!g_strcmp0(name, PB_CALLS_FAVORITE);
+}
+
 static const char *name_to_calltype(const char *name)
 {
 	return
@@ -207,6 +229,8 @@ static DBusMessage *next_chunk_request(struct phonebook_data *data,
 		msg = dbus_message_new_method_call(CALLDATA_SERVICE,
 						CONTACTS_PATH,
 						CONTACTS_INTERFACE,
+						is_favorites(data->name) ?
+						FAVORITES_METHOD_FETCH_MANY :
 						CONTACTS_METHOD_FETCH_MANY);
 		dbus_message_append_args(msg,
 					DBUS_TYPE_UINT32, &off32,
@@ -250,8 +274,7 @@ static void count_cb(DBusPendingCall *pend,
 
 	DBG("");
 
-	if (!g_strcmp0(data->name, PB_CONTACTS) ||
-		!g_strcmp0(data->name, PB_CONTACTS_FOLDER)) {
+	if (is_contact_book(data->name) || is_contact_folder(data->name)) {
 		contacts_cb = TRUE;
 		signature = "uu";
 	} else {
@@ -386,8 +409,7 @@ static void fetch_one_cb(DBusPendingCall *pend,
 		goto done;
 	}
 
-	if (!g_strcmp0(data->name, PB_CONTACTS) ||
-		!g_strcmp0(data->name, PB_CONTACTS_FOLDER)) {
+	if (is_contact_book(data->name) || is_contact_folder(data->name)) {
 		contacts_cb = TRUE;
 		signature = "u(ssss)";
 	} else {
@@ -458,8 +480,7 @@ static void fetch_many_cb(DBusPendingCall *pend,
 		goto done;
 	}
 
-	if (!g_strcmp0(data->name, PB_CONTACTS) ||
-		!g_strcmp0(data->name, PB_CONTACTS_FOLDER)) {
+	if (is_contact_book(data->name) || is_contact_folder(data->name)) {
 		contacts_cb = TRUE;
 		signature = "ua(ssss)";
 	} else {
@@ -524,6 +545,11 @@ done:
 		/* Everything read or error */
 		(data->process_end)(data, TRUE);
 	}
+}
+
+uint8_t phonebook_get_supported_repositories(void)
+{
+	return PB_REPOSITORY_LOCAL | PB_REPOSITORY_FAVORITES;
 }
 
 int phonebook_driver_init(void)
@@ -610,7 +636,7 @@ char *phonebook_set_folder(const char *current_folder,
 done:
 	if (g_strcmp0(path, "/") &&
 		g_strcmp0(path, PB_TELECOM_FOLDER) &&
-		g_strcmp0(path, PB_CONTACTS_FOLDER) &&
+		!is_contact_folder(path) &&
 		g_strcmp0(path, PB_CALLS_COMBINED_FOLDER) &&
 		g_strcmp0(path, PB_CALLS_INCOMING_FOLDER) &&
 		g_strcmp0(path, PB_CALLS_MISSED_FOLDER) &&
@@ -677,7 +703,7 @@ int phonebook_pull_read(void *request)
 
 	fmt = format_to_string(data->params->format);
 
-	if (g_strcmp0(data->name, PB_CONTACTS) == 0) {
+	if (is_contact_book(data->name)) {
 
 		if (data->params->maxlistcount == 0) {
 			DBG("Fetching contact count");
@@ -685,6 +711,8 @@ int phonebook_pull_read(void *request)
 				(CALLDATA_SERVICE,
 				CONTACTS_PATH,
 				CONTACTS_INTERFACE,
+				is_favorites(data->name) ?
+				FAVORITES_METHOD_FETCH_COUNT :
 				CONTACTS_METHOD_FETCH_COUNT);
 			cb = count_cb;
 		} else {
@@ -742,7 +770,7 @@ void *phonebook_get_entry(const char *folder, const char *id,
 
 	DBG("folder:%s, id:%s", folder, id);
 
-	if (g_strcmp0(folder, PB_CONTACTS_FOLDER) &&
+	if (!is_contact_folder(folder) &&
 		g_strcmp0(folder, PB_CALLS_INCOMING_FOLDER) &&
 		g_strcmp0(folder, PB_CALLS_OUTGOING_FOLDER) &&
 		g_strcmp0(folder, PB_CALLS_MISSED_FOLDER) &&
@@ -764,12 +792,14 @@ void *phonebook_get_entry(const char *folder, const char *id,
 
 	fmt = format_to_string(data->params->format);
 
-	if (g_strcmp0(folder, PB_CONTACTS_FOLDER) == 0) {
+	if (is_contact_folder(folder)) {
 		DBG("Fetching contact entry");
 		msg = dbus_message_new_method_call
 			(CALLDATA_SERVICE,
 				CONTACTS_PATH,
 				CONTACTS_INTERFACE,
+				is_favorites(data->name) ?
+				FAVORITES_METHOD_FETCH_ONE :
 				CONTACTS_METHOD_FETCH_ONE);
 		dbus_message_append_args(msg,
 					DBUS_TYPE_STRING, &id,
@@ -825,7 +855,7 @@ void *phonebook_create_cache(const char *name,
 
 	DBG("name %s", name);
 
-	if (g_strcmp0(name, PB_CONTACTS_FOLDER) &&
+	if (!is_contact_folder(name) &&
 		g_strcmp0(name, PB_CALLS_INCOMING_FOLDER) &&
 		g_strcmp0(name, PB_CALLS_OUTGOING_FOLDER) &&
 		g_strcmp0(name, PB_CALLS_MISSED_FOLDER) &&
@@ -853,7 +883,7 @@ void *phonebook_create_cache(const char *name,
 
 	fmt = format_to_string(data->params->format);
 
-	if (g_strcmp0(name, PB_CONTACTS_FOLDER) == 0) {
+	if (is_contact_folder(name)) {
 		DBG("Caching contacts");
 		msg = next_chunk_request(data, fmt, NULL);
 

@@ -625,6 +625,11 @@ next:
 	return data;
 }
 
+uint8_t phonebook_get_supported_repositories(void)
+{
+	return PB_REPOSITORY_LOCAL;
+}
+
 int phonebook_driver_init(void)
 {
 	EClient *client;

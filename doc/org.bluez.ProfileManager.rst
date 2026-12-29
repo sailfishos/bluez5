@@ -115,6 +115,11 @@ Possible options values:
 
 	Provide a manual SDP record.
 
+:uint8 SupportedRepositories:
+
+	Bit mask of supported repositories for the PBAP Phone Book Server
+	Equipment (PSE) SDP record. Defaults to 0x01 (local phonebook).
+
 :uint16 Version:
 
 	Profile version (for SDP record)

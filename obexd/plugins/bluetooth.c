@@ -257,6 +257,10 @@ static int register_profile(struct bluetooth_profile *profile)
 					DBUS_TYPE_VARIANT_AS_STRING
 					DBUS_DICT_ENTRY_END_CHAR_AS_STRING,
 					&opt);
+	if (profile->driver->service == OBEX_PBAP)
+		g_dbus_dict_append_entry(&opt, "SupportedRepositories",
+					DBUS_TYPE_BYTE,
+				&profile->driver->supported_repositories);
 	g_dbus_dict_append_entry(&opt, "AutoConnect", DBUS_TYPE_BOOLEAN,
 								&auto_connect);
 	if (profile->driver->record) {

@@ -92,6 +92,13 @@ void phonebook_exit(void);
 int phonebook_driver_init(void);
 void phonebook_driver_exit(void);
 
+enum {
+	PB_REPOSITORY_LOCAL = 0x01,
+	PB_REPOSITORY_FAVORITES = 0x08,
+};
+
+uint8_t phonebook_get_supported_repositories(void);
+
 /*
  * Changes the current folder in the phonebook back-end. The PBAP core
  * doesn't validate or restrict the possible values for the folders,

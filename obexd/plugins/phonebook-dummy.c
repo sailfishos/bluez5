@@ -74,6 +74,11 @@ static void query_free(void *user_data)
 	g_free(query);
 }
 
+uint8_t phonebook_get_supported_repositories(void)
+{
+	return PB_REPOSITORY_LOCAL;
+}
+
 int phonebook_driver_init(void)
 {
 	if (root_folder)

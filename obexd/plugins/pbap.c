@@ -1038,6 +1038,7 @@ init:
 	if (err < 0)
 		goto fail_mime_vcard;
 
+	pbap.supported_repositories = phonebook_get_supported_repositories();
 	err = obex_service_driver_register(&pbap);
 	if (err < 0)
 		goto fail_pbap_reg;

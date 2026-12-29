@@ -466,7 +466,7 @@
 			<text value=\"%s\" />				\
 		</attribute>						\
 		<attribute id=\"0x0314\">				\
-			<uint8 value=\"0x01\"/>				\
+			<uint8 value=\"0x%02x\"/>			\
 		</attribute>						\
 		<attribute id=\"0x0317\">				\
 			<uint32 value=\"0x00000003\"/>			\
@@ -679,6 +679,7 @@ struct ext_profile {
 
 	uint16_t remote_psm;
 	uint8_t remote_chan;
+	uint8_t supported_repositories;
 
 	uint16_t version;
 	uint16_t features;
@@ -1974,7 +1975,8 @@ static char *get_pse_record(struct ext_profile *ext, struct ext_io *l2cap,
 	if (rfcomm)
 		chan = rfcomm->chan;
 
-	return g_strdup_printf(PSE_RECORD, chan, ext->version, ext->name, psm);
+	return g_strdup_printf(PSE_RECORD, chan, ext->version, ext->name,
+					ext->supported_repositories, psm);
 }
 
 static char *get_mas_record(struct ext_profile *ext, struct ext_io *l2cap,
@@ -2115,6 +2117,7 @@ static struct default_settings {
 	uint16_t	version;
 	uint16_t	features;
 	uint16_t	imtu;
+	uint8_t		supported_repositories;
 } defaults[] = {
 	{
 		.uuid		= SPP_UUID,
@@ -2208,6 +2211,7 @@ static struct default_settings {
 		.mode		= BT_IO_MODE_ERTM,
 		.authorize	= true,
 		.get_record	= get_pse_record,
+		.supported_repositories = 0x01,
 		.version	= 0x0101,
 		.imtu		= BT_RX_MTU,
 	}, {
@@ -2294,6 +2298,8 @@ static void ext_set_defaults(struct ext_profile *ext)
 		if (settings->features)
 			ext->features = settings->features;
 
+		ext->supported_repositories = settings->supported_repositories;
+
 		if (settings->imtu)
 			ext->imtu = settings->imtu;
 
@@ -2362,6 +2368,12 @@ static int parse_ext_opt(struct ext_profile *ext, const char *key,
 			ext->enable_server = true;
 			ext->enable_client = false;
 		}
+	} else if (strcasecmp(key, "SupportedRepositories") == 0) {
+		if (type != DBUS_TYPE_BYTE)
+			return -EINVAL;
+
+		dbus_message_iter_get_basic(value,
+						&ext->supported_repositories);
 	} else if (strcasecmp(key, "ServiceRecord") == 0) {
 		if (type != DBUS_TYPE_STRING)
 			return -EINVAL;

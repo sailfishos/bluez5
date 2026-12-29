@@ -14,6 +14,7 @@ struct obex_service_driver {
 	const char *name;
 	uint16_t service;
 	uint8_t channel;
+	uint8_t supported_repositories;
 	uint16_t port;
 	gboolean secure;
 	const uint8_t *target;
